@@ -1,0 +1,22 @@
+{
+  "name": "civil-sphere-parent",
+  "version": "1.0.0",
+  "description": "Parent directory for CivilSphere UPSC platform",
+  "scripts": {
+    "dev:client": "npm run dev --prefix UPSC",
+    "dev:server": "node backend/server.js",
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\""
+  },
+  "dependencies": {
+    "aos": "^2.3.4",
+    "axios": "^1.18.1",
+    "bootstrap": "^5.3.8",
+    "framer-motion": "^12.42.2",
+    "react-bootstrap": "^2.10.10",
+    "react-icons": "^5.7.0",
+    "react-router-dom": "^7.18.1"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}
