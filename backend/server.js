@@ -1,56 +1,96 @@
 const express = require("express");
 const cors = require("cors");
+const { createClient } = require("@supabase/supabase-js");
 const PDFDocument = require("pdfkit");
-const subjectsData = require("./subjectsData");
-const testsData = require("./testsData");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_KEY = process.env.SUPABASE_KEY;
 
 app.use(cors());
 app.use(express.json());
 
+// Initialize Supabase Client
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
 // API route to get all subjects metadata
-app.get("/api/subjects", (req, res) => {
+app.get("/api/subjects", async (req, res) => {
   try {
-    const list = Object.keys(subjectsData).map((key) => {
-      const { id, name, description } = subjectsData[key];
-      return { id, name, description };
-    });
-    res.json(list);
+    const { data, error } = await supabase
+      .from("subjects")
+      .select("id, name, description");
+    
+    if (error) throw error;
+    res.json(data);
   } catch (error) {
     res.status(500).json({ error: "Failed to load subjects" });
   }
 });
 
 // API route to get specific subject details & chapters
-app.get("/api/subjects/:subjectId", (req, res) => {
-  const { subjectId } = req.params;
-  const subject = subjectsData[subjectId.toLowerCase()];
-  if (!subject) {
-    return res.status(404).json({ error: "Subject not found" });
+app.get("/api/subjects/:subjectId", async (req, res) => {
+  try {
+    const { subjectId } = req.params;
+    
+    // Fetch subject details
+    const { data: subject, error: subErr } = await supabase
+      .from("subjects")
+      .select("*")
+      .eq("id", subjectId.toLowerCase())
+      .single();
+    
+    if (subErr) throw subErr;
+
+    // Fetch associated chapters
+    const { data: chapters, error: chErr } = await supabase
+      .from("chapters")
+      .select("*")
+      .eq("subject_id", subjectId.toLowerCase());
+    
+    if (chErr) throw chErr;
+
+    // Parse syllabus JSON
+    const parsedChapters = chapters.map(c => ({
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      syllabus: typeof c.syllabus === "string" ? JSON.parse(c.syllabus) : c.syllabus,
+      content: c.content
+    }));
+
+    subject.chapters = parsedChapters;
+    res.json(subject);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Failed to fetch subject details" });
   }
-  res.json(subject);
 });
 
 // API route to dynamically generate and serve a beautiful PDF study guide
-app.get("/api/pdfs/:subjectId/:chapterId.pdf", (req, res) => {
+app.get("/api/pdfs/:subjectId/:chapterId.pdf", async (req, res) => {
   const { subjectId, chapterId } = req.params;
-  const subject = subjectsData[subjectId.toLowerCase()];
-  
-  if (!subject) {
-    return res.status(404).send("Subject not found");
-  }
-
-  const chapter = subject.chapters.find(
-    (c) => c.id.toLowerCase() === chapterId.toLowerCase()
-  );
-
-  if (!chapter) {
-    return res.status(404).send("Chapter not found");
-  }
-
   try {
+    // Fetch subject
+    const { data: subject, error: subErr } = await supabase
+      .from("subjects")
+      .select("*")
+      .eq("id", subjectId.toLowerCase())
+      .single();
+    
+    if (subErr) throw subErr;
+
+    // Fetch chapter
+    const { data: chapter, error: chErr } = await supabase
+      .from("chapters")
+      .select("*")
+      .eq("id", chapterId.toLowerCase())
+      .single();
+    
+    if (chErr) throw chErr;
+
+    chapter.syllabus = typeof chapter.syllabus === "string" ? JSON.parse(chapter.syllabus) : chapter.syllabus;
+
     // Create a new PDF document
     const doc = new PDFDocument({
       margin: 50,
@@ -167,14 +207,14 @@ app.get("/api/pdfs/:subjectId/:chapterId.pdf", (req, res) => {
        .font("Helvetica")
        .fontSize(11)
        .lineGap(5)
-       .text(chapter.content || "Study guide content is dynamically loading from the API. Review your study dashboard details, configure notes in the persistent sidebar notes editor, and check off syllabus coverage elements to solidify your preparation.", { align: "justify" });
+       .text(chapter.content || "Study guide content is dynamically loading from the API.", { align: "justify" });
 
     doc.moveDown(1.5);
     doc.text("Additional Preparation Advice:", { font: "Helvetica-Bold" });
     doc.moveDown(0.4);
-    doc.text("1. Make sure to cross-reference these topics with recent articles in newspapers (The Hindu / Indian Express).", { indent: 15 });
-    doc.text("2. Solve at least 5 previous year multiple-choice questions (MCQs) immediately after reading this chapter.", { indent: 15 });
-    doc.text("3. Write a 150-word subjective answer outlining the core arguments presented in this chapter for mains practice.", { indent: 15 });
+    doc.text("1. Make sure to cross-reference these topics with recent articles in newspapers.", { indent: 15 });
+    doc.text("2. Solve at least 5 previous year multiple-choice questions.", { indent: 15 });
+    doc.text("3. Write a 150-word subjective answer outlining the core arguments.", { indent: 15 });
 
     // --- FOOTER BRANDING ---
     doc.moveDown(3);
@@ -199,12 +239,31 @@ app.get("/api/pdfs/:subjectId/:chapterId.pdf", (req, res) => {
 });
 
 // API route to get all mock tests metadata
-app.get("/api/tests", (req, res) => {
+app.get("/api/tests", async (req, res) => {
   try {
-    const list = Object.keys(testsData).map((key) => {
-      const { id, title, subject, time } = testsData[key];
-      return { id, title, subject, time, questionsCount: testsData[key].questions.length };
-    });
+    const { data: tests, error: testErr } = await supabase
+      .from("tests")
+      .select("*");
+    
+    if (testErr) throw testErr;
+
+    const list = [];
+    for (const t of tests) {
+      const { count, error: qErr } = await supabase
+        .from("questions")
+        .select("*", { count: "exact", head: true })
+        .eq("test_id", t.id);
+      
+      if (qErr) throw qErr;
+
+      list.push({
+        id: t.id,
+        title: t.title,
+        subject: t.subject,
+        time: t.time,
+        questionsCount: count || 0
+      });
+    }
     res.json(list);
   } catch (error) {
     res.status(500).json({ error: "Failed to load mock tests" });
@@ -212,13 +271,39 @@ app.get("/api/tests", (req, res) => {
 });
 
 // API route to get a specific mock test details & questions
-app.get("/api/tests/:testId", (req, res) => {
-  const { testId } = req.params;
-  const test = testsData[testId.toLowerCase()];
-  if (!test) {
-    return res.status(404).json({ error: "Mock test not found" });
+app.get("/api/tests/:testId", async (req, res) => {
+  try {
+    const { testId } = req.params;
+    
+    // Fetch test details
+    const { data: test, error: testErr } = await supabase
+      .from("tests")
+      .select("*")
+      .eq("id", testId.toLowerCase())
+      .single();
+    
+    if (testErr) throw testErr;
+
+    // Fetch associated questions
+    const { data: questions, error: qErr } = await supabase
+      .from("questions")
+      .select("*")
+      .eq("test_id", testId.toLowerCase());
+    
+    if (qErr) throw qErr;
+
+    const parsedQuestions = questions.map(q => ({
+      question: q.question,
+      options: typeof q.options === "string" ? JSON.parse(q.options) : q.options,
+      correctAnswer: q.correct_answer,
+      explanation: q.explanation
+    }));
+
+    test.questions = parsedQuestions;
+    res.json(test);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to load mock test" });
   }
-  res.json(test);
 });
 
 // Serve the server
